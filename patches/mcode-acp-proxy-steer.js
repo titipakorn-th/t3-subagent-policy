@@ -780,16 +780,39 @@ function resolveMcodeHome(targetLauncher) {
   return detectedMcodeHome;
 }
 
-function getT3ProviderCachePath() {
-  if (process.env.T3_CACHE_DIR) {
-    return path.join(process.env.T3_CACHE_DIR, 'acpRegistry_mcoderacp.json');
-  }
+function getT3CacheDir() {
+  if (process.env.T3_CACHE_DIR) return process.env.T3_CACHE_DIR;
   if (process.env.T3CODE_CLI_PATH) {
-    const base = path.resolve(path.dirname(process.env.T3CODE_CLI_PATH), '..');
-    const cand = path.join(base, 'caches', 'acpRegistry_mcoderacp.json');
-    if (fs.existsSync(path.dirname(cand))) return cand;
+    const cand = path.join(path.resolve(path.dirname(process.env.T3CODE_CLI_PATH), '..'), 'caches');
+    if (fs.existsSync(cand)) return cand;
   }
-  return path.join(os.homedir(), '.t3', 'caches', 'acpRegistry_mcoderacp.json');
+  return path.join(os.homedir(), '.t3', 'caches');
+}
+
+function getT3ProviderCachePaths() {
+  const dir = getT3CacheDir();
+  const fallback = path.join(dir, 'acpRegistry_mcoderacp.json');
+  try {
+    if (!fs.existsSync(dir)) return [fallback];
+    const matches = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith('acpRegistry_') || !name.endsWith('.json') || name.includes('.bak')) continue;
+      const fullPath = path.join(dir, name);
+      if (/mcoder|minimax|local_acp/i.test(name)) {
+        matches.push(fullPath);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        if (/mcoder|minimax/i.test(String(parsed.displayName || '') + String(parsed.instanceId || ''))) {
+          matches.push(fullPath);
+        }
+      } catch {}
+    }
+    return matches.length > 0 ? matches : [fallback];
+  } catch {
+    return [fallback];
+  }
 }
 
 function getMcodeBin(mcodeHome) {
@@ -828,12 +851,8 @@ function getLocalMcodeInfo(targetLauncher) {
 
 function syncT3ProviderCache(info) {
   try {
-    const t3CachePath = getT3ProviderCachePath();
-    if (!fs.existsSync(t3CachePath)) return;
-    const raw = fs.readFileSync(t3CachePath, 'utf8');
-    const cache = JSON.parse(raw);
     const updateCommand = `${info.mcodeBin} update`;
-    cache.versionAdvisory = {
+    const advisory = {
       status: info.hasUpdate ? 'behind_latest' : 'current',
       currentVersion: info.currentVersion,
       latestVersion: info.latestVersion || info.currentVersion,
@@ -843,7 +862,18 @@ function syncT3ProviderCache(info) {
       checkedAt: new Date().toISOString(),
       message: info.hasUpdate ? `A new version of MCode (v${info.latestVersion}) is available.` : null
     };
-    fs.writeFileSync(t3CachePath, JSON.stringify(cache, null, 2), 'utf8');
+    for (const t3CachePath of getT3ProviderCachePaths()) {
+      try {
+        if (!fs.existsSync(t3CachePath)) continue;
+        const raw = fs.readFileSync(t3CachePath, 'utf8');
+        const cache = JSON.parse(raw);
+        if (info.currentVersion && info.currentVersion !== 'unknown') {
+          cache.version = info.currentVersion;
+        }
+        cache.versionAdvisory = advisory;
+        fs.writeFileSync(t3CachePath, JSON.stringify(cache, null, 2), 'utf8');
+      } catch {}
+    }
   } catch {}
 }
 
@@ -852,6 +882,7 @@ function checkMcodeVersion(force = false, targetLauncher) {
   const now = Date.now();
 
   if (!force && inMemoryVersionState && (now - inMemoryVersionState.checkedAt < VERSION_CACHE_TTL_MS)) {
+    syncT3ProviderCache(inMemoryVersionState);
     return Promise.resolve(inMemoryVersionState);
   }
 
@@ -861,6 +892,7 @@ function checkMcodeVersion(force = false, targetLauncher) {
         const cached = JSON.parse(fs.readFileSync(local.versionCacheFile, 'utf8'));
         if (cached && (now - cached.checkedAt < VERSION_CACHE_TTL_MS) && cached.currentVersion === local.currentVersion) {
           inMemoryVersionState = cached;
+          syncT3ProviderCache(cached);
           return Promise.resolve(cached);
         }
       }
