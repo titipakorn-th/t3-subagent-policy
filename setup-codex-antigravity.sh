@@ -539,7 +539,7 @@ if install_antigravity:
             models_by_slug = {}
             for model in cache["models"]:
                 slug = model.get("slug")
-                base = next((name for name, (_display, levels) in base_names.items()
+                base = slug if slug in base_names else next((name for name, (_display, levels) in base_names.items()
                              if slug in {name + "-" + level for level in levels}), None)
                 if base:
                     model = dict(model)
