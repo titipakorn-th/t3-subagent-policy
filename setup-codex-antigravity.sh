@@ -194,10 +194,26 @@ request = urllib.request.Request(
     root_url + "/v1/models",
     headers={"X-Api-Key": api_key},
 )
+socks_proxy = os.environ.get("CLIPROXY_SOCKS5_PROXY", "")
 try:
-    with urllib.request.urlopen(request, timeout=8) as response:
-        model_data = json.load(response)
-        model_count = len(model_data.get("data", []))
+    if socks_proxy:
+        # urllib has no SOCKS support, so check through the shim's own SOCKS5 connector.
+        import importlib.util
+        import ssl
+        spec = importlib.util.spec_from_file_location("acp_clip_proxy_shim", bundled_shim)
+        shim_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shim_module)
+        conn = shim_module.upstream_connection(parsed_url, 8, ssl.create_default_context())
+        conn.request("GET", parsed_url.path + "/v1/models", headers={"X-Api-Key": api_key})
+        response = conn.getresponse()
+        if response.status >= 400:
+            raise urllib.error.HTTPError(root_url, response.status, response.reason, response.headers, None)
+        model_count = len(json.load(response).get("data", []))
+        conn.close()
+    else:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            model_data = json.load(response)
+            model_count = len(model_data.get("data", []))
 except urllib.error.HTTPError as e:
     raise SystemExit("CLIProxyAPI rejected the key or models request (HTTP {}).".format(e.code))
 except Exception as e:
@@ -418,7 +434,7 @@ if install_antigravity:
     export PATH={agy_bin_dir}:"$PATH"
     export CLIPROXY_API_KEY="$(cat {secret_path})"
     export CLIPROXY_CONFIG_PATH={config_path}
-    export CLIPROXY_HUB_URL={root_url}
+    export CLIPROXY_HUB_URL={root_url}{socks_export}
     GEMINI_HOME_DIR={gemini_home}
     unset GEMINI_API_KEY
     mkdir -p "$GEMINI_HOME_DIR/antigravity-acp"
@@ -485,6 +501,7 @@ if install_antigravity:
         secret_path=shlex.quote(secret_path),
         config_path=shlex.quote(config_path),
         root_url=shlex.quote(root_url),
+        socks_export="\n    export CLIPROXY_SOCKS5_PROXY=" + shlex.quote(socks_proxy) if socks_proxy else "",
         gemini_home=shlex.quote(gemini_home),
         auth_settings=shlex.quote(json.dumps({"auth": {"type": "gemini-api-key"}})),
         keep_uid="1" if system == "linux" else "0",

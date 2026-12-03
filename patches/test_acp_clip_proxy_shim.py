@@ -370,6 +370,62 @@ def test_sse_slow_upstream_immediate_headers_and_keepalive():
         up_srv.shutdown()
 
 
+def test_upstream_through_socks5_proxy():
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"via-socks")
+
+        def log_message(self, *args):
+            pass
+
+    up_srv = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=up_srv.serve_forever, daemon=True).start()
+    requested = []
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pipe(src, dst):
+        while data := src.recv(65536):
+            dst.sendall(data)
+        dst.close()
+
+    def socks_server():
+        client, _ = listener.accept()
+        client.recv(3)
+        client.sendall(b"\x05\x00")
+        head = client.recv(5)
+        host = client.recv(head[4]).decode()
+        port = int.from_bytes(client.recv(2), "big")
+        requested.append((host, port))
+        remote = socket.create_connection(("127.0.0.1", port))
+        client.sendall(b"\x05\x00\x00\x01" + bytes(4) + bytes(2))
+        threading.Thread(target=pipe, args=(remote, client), daemon=True).start()
+        pipe(client, remote)
+
+    threading.Thread(target=socks_server, daemon=True).start()
+    old = os.environ.get("CLIPROXY_SOCKS5_PROXY")
+    os.environ["CLIPROXY_SOCKS5_PROXY"] = f"127.0.0.1:{listener.getsockname()[1]}"
+    try:
+        # A name only the proxy can resolve proves the connection went through it.
+        conn = shim.upstream_connection(urlsplit(f"http://hub.invalid:{up_srv.server_port}"), 5)
+        conn.request("GET", "/v1/models")
+        check("body arrives through SOCKS5", conn.getresponse().read(), b"via-socks")
+        check("proxy got the hostname", requested, [("hub.invalid", up_srv.server_port)])
+    finally:
+        if old is None:
+            os.environ.pop("CLIPROXY_SOCKS5_PROXY", None)
+        else:
+            os.environ["CLIPROXY_SOCKS5_PROXY"] = old
+        up_srv.shutdown()
+        listener.close()
+
+
 def main():
     test_effort_routing()
     test_new_antigravity_models_and_efforts()
@@ -380,6 +436,7 @@ def main():
     test_background_task_response_rewriting()
     test_sse_streaming_and_chunk_rewriting()
     test_sse_slow_upstream_immediate_headers_and_keepalive()
+    test_upstream_through_socks5_proxy()
     print("\nall checks passed")
 
 

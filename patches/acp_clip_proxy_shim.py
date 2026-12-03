@@ -576,6 +576,55 @@ def route_effort_option(params):
     return False
 
 
+def _recv_exact(sock, count):
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise OSError("SOCKS5 proxy closed the connection")
+        data += chunk
+    return data
+
+
+def socks5_connect(proxy, host, port, timeout):
+    """Open a TCP stream to host:port through a no-auth SOCKS5 proxy, such as userspace tailscaled."""
+    proxy_host, _, proxy_port = proxy.rpartition(":")
+    sock = socket.create_connection((proxy_host, int(proxy_port)), timeout=timeout)
+    try:
+        sock.sendall(b"\x05\x01\x00")
+        if _recv_exact(sock, 2) != b"\x05\x00":
+            raise OSError("SOCKS5 proxy requires authentication")
+        name = host.encode("idna")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        _version, status, _reserved, address_type = _recv_exact(sock, 4)
+        if status != 0:
+            raise OSError(f"SOCKS5 proxy could not reach {host}:{port} (code {status})")
+        address_length = {1: 4, 4: 16}.get(address_type) or _recv_exact(sock, 1)[0]
+        _recv_exact(sock, address_length + 2)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def upstream_connection(upstream, timeout, ssl_ctx=None):
+    """HTTP(S) connection to CLIProxyAPI, through CLIPROXY_SOCKS5_PROXY (host:port) when set."""
+    https = upstream.scheme == "https"
+    port = upstream.port or (443 if https else 80)
+    conn = (
+        http.client.HTTPSConnection(upstream.hostname, port, timeout=timeout, context=ssl_ctx)
+        if https
+        else http.client.HTTPConnection(upstream.hostname, port, timeout=timeout)
+    )
+    socks_proxy = os.environ.get("CLIPROXY_SOCKS5_PROXY")
+    if socks_proxy:
+        def connect():
+            sock = socks5_connect(socks_proxy, upstream.hostname, port, timeout)
+            conn.sock = ssl_ctx.wrap_socket(sock, server_hostname=upstream.hostname) if https else sock
+        conn.connect = connect
+    return conn
+
+
 def configured_proxy_api_key():
     for name in ("CLIPROXY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         value = os.environ.get(name)
@@ -661,11 +710,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         headers["Accept-Encoding"] = "identity"
         upstream_timeout = int(os.environ.get("CLIPROXY_TIMEOUT", "1800"))
         ssl_ctx = ssl._create_unverified_context() if upstream.scheme == "https" else None
-        conn = (
-            http.client.HTTPSConnection(upstream.hostname, upstream.port or 443, timeout=upstream_timeout, context=ssl_ctx)
-            if upstream.scheme == "https"
-            else http.client.HTTPConnection(upstream.hostname, upstream.port or 80, timeout=upstream_timeout)
-        )
+        conn = upstream_connection(upstream, upstream_timeout, ssl_ctx)
         headers_sent = False
         is_sse = "alt=sse" in path or "text/event-stream" in self.headers.get("Accept", "")
         try:
