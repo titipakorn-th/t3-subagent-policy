@@ -97,10 +97,19 @@ def probe(selected_model, expect_level, expect_path=None):
 
 def test_effort_reaches_the_upstream():
     try:
-        probe("gemini-3.8-flash-low", "low")
+        probe("gemini-3.8-flash-low", "low",
+              "/v1beta/models/gemini-3.8-flash-tiered:generateContent")
         probe("gemini-3.8-flash-medium", "medium")
-        probe("gemini-3.8-flash-high", "high")
-        probe("gemini-4-argon-low", "low")
+        probe("gemini-3.8-flash-high", "high",
+              "/v1beta/models/gemini-3.8-flash-tiered:generateContent")
+        probe("gemini-4-neon", "xhigh",
+              "/v1beta/models/gemini-4-neon-xhigh:generateContent")
+        probe("gemini-4-carbon-low", "low",
+              "/v1beta/models/gemini-4-carbon-low:generateContent")
+        probe("gemini-4-argon-low", "low",
+              "/v1beta/models/gemini-4-neon-low:generateContent")
+        probe("gemini-pro-orchestrator-g1-pro", "high",
+              "/v1beta/models/gemini-4-neon-high:generateContent")
         probe("gemini-4-hydrogen-xhigh", "xhigh",
               "/v1beta/models/gemini-4-hydrogen-xhigh:generateContent")
         probe("claude-opus-5-5-low", "low",

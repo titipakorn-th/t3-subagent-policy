@@ -45,7 +45,8 @@ def test_effort_routing():
     check("flash-low", shim.thinking_level_for("gemini-3.8-flash-low"), "low")
     check("flash-medium", shim.thinking_level_for("gemini-3.8-flash-medium"), "medium")
     check("flash-high", shim.thinking_level_for("gemini-3.8-flash-high"), "high")
-    check("argon-low", shim.thinking_level_for("gemini-4-argon-low"), "low")
+    check("neon-low", shim.thinking_level_for("gemini-4-neon-low"), "low")
+    check("legacy argon-low", shim.thinking_level_for("gemini-4-argon-low"), "low")
     check("claude-opus-low", shim.thinking_level_for("claude-opus-5-5-low"), "low")
 
     # A routed model keeps exactly the level its own table carries. Shim revisions
@@ -74,14 +75,18 @@ def test_new_antigravity_models_and_efforts():
     shim.state.select(None)
     shim.add_proxy_choices(response)
     models = {choice["value"]: choice for choice in option["options"]}
-    check("Argon model advertised", "gemini-4-argon" in models, True)
+    check("Neon model advertised", "gemini-4-neon" in models, True)
+    check("Carbon model advertised", "gemini-4-carbon" in models, True)
+    check("retired Argon hidden", "gemini-4-argon" in models, False)
+    check("retired GPT-OSS hidden", "gpt-oss-120b-medium" in models, False)
     check("Hydrogen model advertised", "gemini-4-hydrogen" in models, True)
     check("Opus model advertised", "claude-opus-5-5" in models, True)
     check("Sonnet model advertised", "claude-sonnet-5-5" in models, True)
     check("Orchestrator model advertised",
           "gemini-pro-orchestrator-g1-pro" in models, True)
     for model, expected in (
-        ("gemini-4-argon", {"low", "medium", "high"}),
+        ("gemini-4-neon", {"low", "medium", "high", "xhigh"}),
+        ("gemini-4-carbon", {"low", "medium", "high"}),
         ("gemini-4-hydrogen", {"low", "medium", "high", "xhigh"}),
         ("gemini-pro-orchestrator-g1-pro", {"low", "medium", "high", "xhigh"}),
         ("claude-opus-5-5", {"low", "medium", "high"}),

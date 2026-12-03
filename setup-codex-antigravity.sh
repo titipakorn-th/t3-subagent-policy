@@ -500,7 +500,7 @@ if install_antigravity:
         if not isinstance(value, str):
             return False
         value = value.lower()
-        return value.startswith("gemini-3.1-pro") or (
+        return value in ("gemini-4-argon", "gpt-oss-120b-medium") or value.startswith("gemini-3.1-pro") or (
             value.startswith("gemini-") and "flash" in value and not value.startswith("gemini-3.8-flash")
         )
     manifest_path = os.path.join(t3_home, "userdata", "model-manifest.json")
@@ -526,11 +526,13 @@ if install_antigravity:
         cache["models"] = [m for m in cache.get("models", []) if not obsolete_model(m.get("slug"))]
         if cache_name == "acpRegistry_antigravity_clip.json":
             base_names = {
-                "gemini-4-argon": ("Gemini 4 Argon", ("low", "medium", "high")),
+                "gemini-4-neon": ("Gemini 4 Neon", ("low", "medium", "high", "xhigh")),
                 "gemini-4-hydrogen": ("Gemini 4 Hydrogen", ("low", "medium", "high", "xhigh")),
-                "gemini-pro-orchestrator-g1-pro": ("Orchestrator (Argon)", ("low", "medium", "high", "xhigh")),
-                "gemini-pro-orchestrator-argon": ("Orchestrator (Argon)", ("low", "medium", "high", "xhigh")),
-                "gemini-pro-orchestrator": ("Orchestrator (Argon)", ("low", "medium", "high", "xhigh")),
+                "gemini-4-carbon": ("Gemini 4 Carbon", ("low", "medium", "high")),
+                "gemini-pro-orchestrator-g1-pro": ("Orchestrator (Neon)", ("low", "medium", "high", "xhigh")),
+                "gemini-pro-orchestrator-neon": ("Orchestrator (Neon)", ("low", "medium", "high", "xhigh")),
+                "gemini-pro-orchestrator-argon": ("Orchestrator (Neon)", ("low", "medium", "high", "xhigh")),
+                "gemini-pro-orchestrator": ("Orchestrator (Neon)", ("low", "medium", "high", "xhigh")),
                 "claude-opus-5-5": ("Claude Opus 5.5", ("low", "medium", "high")),
                 "claude-sonnet-5-5": ("Claude Sonnet 5.5", ("low", "medium", "high")),
             }

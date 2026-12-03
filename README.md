@@ -201,13 +201,16 @@ revision of it. Two things differ:
 
 - **The effort.** The shim sends the selected effort upstream as
   `generationConfig.thinkingConfig.thinkingLevel`. Hydrogen exposes `low`, `medium`, `high` and
-  `xhigh`; Argon keeps its supported `low`, `medium` and `high` choices.
+  `xhigh`; Neon matches Hydrogen, and Carbon has `low`, `medium` and `high`.
 - **The model list.** An older revision offers `claude-opus-5-5-low`, `-medium` and `-high` as
   three separate models. The newer one offers `claude-opus-5-5` and puts the effort next to it as
   a thinking level selector. So the two machines did not show the same models.
 
-The known-good shim exposes Gemini 4 Hydrogen and Orchestrator (Argon) through the ACP model
-selector. Orchestrator (Argon) routes its upstream requests through CLIProxyAPI via `gemini-4-argon-high`.
+The known-good shim exposes Gemini 4 Neon, Hydrogen and Carbon, Gemini 3.8 Flash, Claude Opus 5.5,
+Claude Sonnet 5.5 and Orchestrator (Neon) through the ACP model selector. Neon, Hydrogen and Carbon
+route to `<model>-<level>` on CLIProxyAPI. Flash routes to `gemini-3.8-flash-tiered`, and
+Orchestrator (Neon) routes to `gemini-4-neon-high`. Saved threads that picked the retired
+`gemini-4-argon` route to Neon.
 
 The repo therefore carries the known-good shim, and `patches/acp_clip_proxy_shim.py` is the file
 every machine gets:
