@@ -867,6 +867,16 @@ function syncT3ProviderCache(info) {
         if (!fs.existsSync(t3CachePath)) continue;
         const raw = fs.readFileSync(t3CachePath, 'utf8');
         const cache = JSON.parse(raw);
+        const prev = cache.versionAdvisory;
+        const alreadySynced =
+          (!info.currentVersion || info.currentVersion === 'unknown' || cache.version === info.currentVersion) &&
+          prev &&
+          prev.status === advisory.status &&
+          prev.currentVersion === advisory.currentVersion &&
+          prev.latestVersion === advisory.latestVersion &&
+          prev.updateCommand === advisory.updateCommand &&
+          prev.message === advisory.message;
+        if (alreadySynced) continue;
         if (info.currentVersion && info.currentVersion !== 'unknown') {
           cache.version = info.currentVersion;
         }
@@ -1555,7 +1565,12 @@ function writeSystemPromptFile() {
 function startProxy(targetLauncher, targetArgs) {
   patchReleaseChunks(targetLauncher);
   patchDelegationGate(targetLauncher);
-  checkMcodeVersion(false, targetLauncher).catch(() => {});
+  const startedAt = Date.now();
+  checkMcodeVersion(false, targetLauncher)
+    .then((info) => {
+      if (info) setTimeout(() => syncT3ProviderCache(info), 1500).unref();
+    })
+    .catch(() => {});
 
   const systemPromptFile = writeSystemPromptFile();
   const args = systemPromptFile
@@ -1627,6 +1642,17 @@ function startProxy(targetLauncher, targetArgs) {
 
   const forwardSignal = (signal) => { try { child.kill(signal); } catch {} };
   child.on('close', (code, signal) => {
+    if (inMemoryVersionState) {
+      syncT3ProviderCache(inMemoryVersionState);
+      if (Date.now() - startedAt < 10000) {
+        try {
+          const payload = JSON.stringify(inMemoryVersionState);
+          const script = `const fs=require('fs'),p=require('path'),os=require('os');setTimeout(()=>{try{const info=${payload};const dir=process.env.T3CODE_CLI_PATH?path.join(path.resolve(path.dirname(process.env.T3CODE_CLI_PATH),'..'),'caches'):path.join(os.homedir(),'.t3','caches');if(!fs.existsSync(dir))return;const adv={status:info.hasUpdate?'behind_latest':'current',currentVersion:info.currentVersion,latestVersion:info.latestVersion||info.currentVersion,updateCommand:info.mcodeBin+' update',canUpdate:true,canInstallVersion:false,checkedAt:new Date().toISOString(),message:info.hasUpdate?'A new version of MCode (v'+info.latestVersion+') is available.':null};for(const n of fs.readdirSync(dir)){if(!n.startsWith('acpRegistry_')||!n.endsWith('.json')||n.includes('.bak'))continue;const f=path.join(dir,n);const raw=fs.readFileSync(f,'utf8');const c=JSON.parse(raw);const match=/mcoder|minimax|local_acp/i.test(n)||/mcoder|minimax/i.test(String(c.displayName||'')+String(c.instanceId||''));if(!match)continue;if(c.versionAdvisory&&c.versionAdvisory.latestVersion===adv.latestVersion&&c.versionAdvisory.currentVersion===adv.currentVersion)continue;if(info.currentVersion&&info.currentVersion!=='unknown')c.version=info.currentVersion;c.versionAdvisory=adv;fs.writeFileSync(f,JSON.stringify(c,null,2),'utf8');}}catch{}},1500);`;
+          const helper = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
+          helper.unref();
+        } catch {}
+      }
+    }
     if (signal) {
       process.removeListener(signal, forwardSignal);
       process.kill(process.pid, signal);

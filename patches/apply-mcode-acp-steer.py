@@ -940,6 +940,16 @@ function syncT3ProviderCache(info) {
         if (!fs.existsSync(t3CachePath)) continue;
         const raw = fs.readFileSync(t3CachePath, 'utf8');
         const cache = JSON.parse(raw);
+        const prev = cache.versionAdvisory;
+        const alreadySynced =
+          (!info.currentVersion || info.currentVersion === 'unknown' || cache.version === info.currentVersion) &&
+          prev &&
+          prev.status === advisory.status &&
+          prev.currentVersion === advisory.currentVersion &&
+          prev.latestVersion === advisory.latestVersion &&
+          prev.updateCommand === advisory.updateCommand &&
+          prev.message === advisory.message;
+        if (alreadySynced) continue;
         if (info.currentVersion && info.currentVersion !== 'unknown') {
           cache.version = info.currentVersion;
         }
@@ -1451,7 +1461,12 @@ function writeSystemPromptFile() {
 function startProxy(targetLauncher, targetArgs) {
   patchReleaseChunks(targetLauncher);
   patchDelegationGate(targetLauncher);
-  checkMcodeVersion(false, targetLauncher).catch(() => {});
+  const startedAt = Date.now();
+  checkMcodeVersion(false, targetLauncher)
+    .then((info) => {
+      if (info) setTimeout(() => syncT3ProviderCache(info), 1500).unref();
+    })
+    .catch(() => {});
 
   const systemPromptFile = writeSystemPromptFile();
   const args = systemPromptFile
