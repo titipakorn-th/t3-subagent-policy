@@ -1241,20 +1241,25 @@ def configured_mcp_servers():
     return servers
 
 
-# Planner/executor orchestration. The agy ACP server rejects unknown config IDs, so the shim owns
-# these two selections: it advertises them, runs a plan step on the planner model and an execute
-# step on the executor model, and never forwards them upstream.
+# Planner/executor orchestration. When the main model is Orchestrator, each prompt runs a plan step
+# on the planner model and an execute step on the executor model. The agy ACP server rejects unknown
+# config IDs, so the shim owns these two selections and never forwards them upstream.
 PLANNER_EXECUTOR_OPTION_IDS = ("planner", "executor")
 PLANNER_EXECUTOR_CATEGORY = "orchestrator"
-SAME_AS_MODEL = "default"
+PLANNER_EXECUTOR_DEFAULTS = {"planner": "gemini-4-neon", "executor": HELIUM_MODEL}
+# Matched by ID, not by routing target: plain Neon High routes to the same upstream model.
+ORCHESTRATED_MODELS = {
+    *ORCHESTRATOR_MODELS,
+    *(f"{model}-{level}" for model in ORCHESTRATOR_MODELS for level in HYDROGEN_THINKING_LEVELS),
+}
 # The only models each role supports; the dropdowns offer these and set_config_option rejects the rest.
 PLANNER_EXECUTOR_MODELS = {
     "planner": ("gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"),
     "executor": (HELIUM_MODEL, "gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"),
 }
 PLANNER_EXECUTOR_LABELS = {
-    "planner": ("Planner model", "Writes the plan. 'Same as model' uses the main model."),
-    "executor": ("Executor model", "Carries out the plan. 'Same as model' uses the main model."),
+    "planner": ("Planner model", "Writes the plan when the model is Orchestrator."),
+    "executor": ("Executor model", "Carries out the plan when the model is Orchestrator."),
 }
 PLAN_PROMPT = (
     "Write a concise, numbered plan for the request below. Do not carry out the plan "
@@ -1294,7 +1299,7 @@ def send_to_child(message):
 class Orchestration:
     def __init__(self):
         self.lock = threading.Lock()
-        self.selected = {option: SAME_AS_MODEL for option in PLANNER_EXECUTOR_OPTION_IDS}
+        self.selected = dict(PLANNER_EXECUTOR_DEFAULTS)
         self.config_options = []
         self.pending_lock = threading.Lock()
         self.pending = {}
@@ -1305,15 +1310,11 @@ class Orchestration:
 
     def reset(self):
         with self.lock:
-            self.selected = {option: SAME_AS_MODEL for option in PLANNER_EXECUTOR_OPTION_IDS}
+            self.selected = dict(PLANNER_EXECUTOR_DEFAULTS)
 
     def snapshot(self):
         with self.lock:
             return dict(self.selected)
-
-    def is_active(self):
-        selected = self.snapshot()
-        return any(value != SAME_AS_MODEL for value in selected.values())
 
     def options(self):
         selected = self.snapshot()
@@ -1321,9 +1322,8 @@ class Orchestration:
         for option_id in PLANNER_EXECUTOR_OPTION_IDS:
             label, description = PLANNER_EXECUTOR_LABELS[option_id]
             allowed = PLANNER_EXECUTOR_MODELS[option_id]
-            choices = [{"value": SAME_AS_MODEL, "name": "Same as model"}]
-            choices += [{"value": m, "name": MODEL_NAMES[m]} for m in allowed]
-            current = selected[option_id] if selected[option_id] in allowed else SAME_AS_MODEL
+            choices = [{"value": m, "name": MODEL_NAMES[m]} for m in allowed]
+            current = selected[option_id] if selected[option_id] in allowed else PLANNER_EXECUTOR_DEFAULTS[option_id]
             result.append({
                 "id": option_id,
                 "name": label,
@@ -1350,7 +1350,7 @@ class Orchestration:
         params = request.get("params") if isinstance(request.get("params"), dict) else {}
         option_id = params.get("configId", params.get("config_id"))
         value = params.get("value")
-        if value != SAME_AS_MODEL and value not in PLANNER_EXECUTOR_MODELS[option_id]:
+        if value not in PLANNER_EXECUTOR_MODELS[option_id]:
             emit({"jsonrpc": "2.0", "id": request.get("id"),
                   "error": {"code": -32602, "message": f"Unsupported {option_id} model: {value}"}})
             return
@@ -1412,6 +1412,11 @@ class Orchestration:
 orchestration = Orchestration()
 
 
+def uses_planner_executor(model):
+    """True when prompts on this main model run the plan and execute steps."""
+    return model in ORCHESTRATED_MODELS
+
+
 def use_model(session_id, model):
     """Point the agy session at `model` the same way a T3 model selection does."""
     state.select(model)
@@ -1442,14 +1447,11 @@ def orchestrate(request_id, params, base_model):
         if isinstance(prompt_val, list) else []
     base_level = state.selected_thinking_level()
     selected = orchestration.snapshot()
-    plan_model = base_model if selected["planner"] == SAME_AS_MODEL else selected["planner"]
-    execute_model = base_model if selected["executor"] == SAME_AS_MODEL else selected["executor"]
     orchestration.cancelled.clear()
     try:
-        if plan_model:
-            switched = use_model(session_id, plan_model)
-            if "error" in switched:
-                raise RuntimeError(switched["error"].get("message", "model switch failed"))
+        switched = use_model(session_id, selected["planner"])
+        if "error" in switched:
+            raise RuntimeError(switched["error"].get("message", "model switch failed"))
         orchestration.start_collecting()
         planned = orchestration.rpc("session/prompt", {
             "sessionId": session_id,
@@ -1467,10 +1469,9 @@ def orchestrate(request_id, params, base_model):
         if not plan:
             raise RuntimeError("the planner model returned no plan")
 
-        if execute_model:
-            switched = use_model(session_id, execute_model)
-            if "error" in switched:
-                raise RuntimeError(switched["error"].get("message", "model switch failed"))
+        switched = use_model(session_id, selected["executor"])
+        if "error" in switched:
+            raise RuntimeError(switched["error"].get("message", "model switch failed"))
         executed = orchestration.rpc("session/prompt", {
             "sessionId": session_id,
             "prompt": [{"type": "text", "text": EXECUTE_PROMPT.format(plan=plan, request=request)},
@@ -1574,10 +1575,7 @@ def main():
                             orchestration.reset()
                     elif request.get("method") == "session/prompt":
                         params = request.get("params")
-                        planner_executor = orchestration.snapshot()
-                        if isinstance(params, dict) and any(
-                            value != SAME_AS_MODEL for value in planner_executor.values()
-                        ):
+                        if isinstance(params, dict) and uses_planner_executor(state.selected_proxy_model()):
                             threading.Thread(
                                 target=orchestrate,
                                 args=(request.get("id"), params, state.selected_proxy_model()),

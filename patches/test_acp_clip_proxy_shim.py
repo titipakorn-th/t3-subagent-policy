@@ -445,7 +445,7 @@ def run_orchestration(plan_stop="end_turn", cancel_during_plan=False):
     saved = orch.rpc, shim.emit
     orch.rpc, shim.emit = fake_rpc, emitted.append
     try:
-        shim.state.select("gemini-4-neon")
+        shim.state.select(ORCHESTRATOR)
         shim.state.set_thinking_level("high")
         orch.reset()
         orch.selected["executor"] = shim.HELIUM_MODEL
@@ -458,18 +458,28 @@ def run_orchestration(plan_stop="end_turn", cancel_during_plan=False):
     return sent, emitted
 
 
+ORCHESTRATOR = "gemini-pro-orchestrator-g1-pro"
+
+
 def test_planner_executor_model_lists():
-    offered = {option["id"]: [c["value"] for c in option["options"]] for option in shim.orchestration.options()}
-    check("planner choices", offered["planner"],
-          [shim.SAME_AS_MODEL, "gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"])
+    options = shim.orchestration.options()
+    offered = {option["id"]: [c["value"] for c in option["options"]] for option in options}
+    check("planner choices", offered["planner"], ["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"])
     check("executor choices", offered["executor"],
-          [shim.SAME_AS_MODEL, shim.HELIUM_MODEL, "gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"])
+          [shim.HELIUM_MODEL, "gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"])
+    check("defaults are Neon / Helium", {option["id"]: option["currentValue"] for option in options},
+          {"planner": "gemini-4-neon", "executor": shim.HELIUM_MODEL})
+    check("Orchestrator plans and executes", shim.uses_planner_executor(ORCHESTRATOR), True)
+    check("Orchestrator with an effort plans and executes", shim.uses_planner_executor(ORCHESTRATOR + "-high"), True)
+    check("Neon answers directly", shim.uses_planner_executor("gemini-4-neon"), False)
+    check("Neon High answers directly", shim.uses_planner_executor("gemini-4-neon-high"), False)
 
     emitted = []
     saved = shim.emit
     shim.emit = emitted.append
     try:
         for option_id, value, ok in (("planner", shim.HELIUM_MODEL, False), ("executor", "claude-opus-5-5", False),
+                                     ("planner", "default", False), ("executor", "default", False),
                                      ("planner", "claude-opus-5-5", True), ("executor", shim.HELIUM_MODEL, True)):
             shim.orchestration.handle_set_option(
                 {"id": 1, "params": {"configId": option_id, "value": value}})
@@ -487,7 +497,7 @@ def test_planner_executor_orchestration():
     check("plan and execute both ran", len(prompts), 2)
     check("attachments reach the planner", [part["type"] for part in prompts[0]], ["text", "image"])
     check("attachments reach the executor", [part["type"] for part in prompts[1]], ["text", "image"])
-    check("main model restored after the turn", shim.state.selected_proxy_model(), "gemini-4-neon")
+    check("main model restored after the turn", shim.state.selected_proxy_model(), ORCHESTRATOR)
     check("thinking level restored after the turn", shim.state.selected_thinking_level(), "high")
     check("agy switched back last", sent[-1][0], "session/set_config_option")
     check("reply answers the original id", emitted[-1]["id"], 7)
@@ -495,7 +505,7 @@ def test_planner_executor_orchestration():
     sent, emitted = run_orchestration(plan_stop="cancelled")
     check("cancelled plan skips execute", sum(m == "session/prompt" for m, _ in sent), 1)
     check("cancelled plan is reported", emitted[-1]["result"]["stopReason"], "cancelled")
-    check("model restored after a cancel", shim.state.selected_proxy_model(), "gemini-4-neon")
+    check("model restored after a cancel", shim.state.selected_proxy_model(), ORCHESTRATOR)
 
     sent, emitted = run_orchestration(cancel_during_plan=True)
     check("cancel between steps skips execute", sum(m == "session/prompt" for m, _ in sent), 1)
