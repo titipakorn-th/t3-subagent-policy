@@ -6,9 +6,12 @@ This shim advertises Neon, Hydrogen, Carbon and Claude choices, translates their
 to a supported placeholder model, and rewrites only the selected model's
 Gemini API request path before forwarding it to CLIProxyAPI.
 """
+import copy
 import http.client
+import itertools
 import json
 import os
+import queue
 import re
 import signal
 import socket
@@ -38,6 +41,7 @@ ORCHESTRATOR_MODELS = (
     "gemini-pro-orchestrator",
 )
 FLASH_MODELS = ("gemini-3.8-flash",)
+HELIUM_MODEL = "gemini-helium"
 CLAUDE_MODELS = {
     "claude-opus-5-5": ("claude-opus-5-5-high", None),
     "claude-sonnet-5-5": ("claude-sonnet-5-5-high", None),
@@ -100,6 +104,7 @@ PROXY_MODELS = {
     },
     "gemini-3.8-flash": (PROXY_FLASH_MODEL, None),
     **{f"gemini-3.8-flash-{level}": (PROXY_FLASH_MODEL, level) for level in THINKING_LEVELS},
+    HELIUM_MODEL: (HELIUM_MODEL, None),
     **CLAUDE_MODELS,
     **{
         f"{model}-{level}": (proxy_model, level)
@@ -118,6 +123,7 @@ MODEL_NAMES = {
     "gemini-4-carbon": "Gemini 4 Carbon",
     "gemini-pro-orchestrator-g1-pro": "Orchestrator (Neon)",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
+    HELIUM_MODEL: "Gemini Helium",
     "claude-opus-5-5": "Claude Opus 5.5",
     "claude-sonnet-5-5": "Claude Sonnet 5.5",
 }
@@ -1235,6 +1241,230 @@ def configured_mcp_servers():
     return servers
 
 
+# Planner/executor orchestration. The agy ACP server rejects unknown config IDs, so the shim owns
+# these two selections: it advertises them, runs a plan step on the planner model and an execute
+# step on the executor model, and never forwards them upstream.
+PLANNER_EXECUTOR_OPTION_IDS = ("planner", "executor")
+PLANNER_EXECUTOR_CATEGORY = "orchestrator"
+SAME_AS_MODEL = "default"
+PLANNER_EXECUTOR_LABELS = {
+    "planner": ("Planner model", "Writes the plan. 'Same as model' uses the main model."),
+    "executor": ("Executor model", "Carries out the plan. 'Same as model' uses the main model."),
+}
+PLAN_PROMPT = (
+    "Write a concise, numbered plan for the request below. Do not carry out the plan "
+    "and do not make any changes yet.\n\nRequest:\n{request}"
+)
+EXECUTE_PROMPT = (
+    "Carry out the plan below to fulfil the original request. Follow the plan unless "
+    "it is clearly wrong, and say so if you deviate.\n\nPlan:\n{plan}\n\nOriginal request:\n{request}"
+)
+ORCHESTRATION_TIMEOUT = 1800
+child_ref = {"proc": None}
+child_lock = threading.Lock()
+stdout_lock = threading.Lock()
+
+
+def emit_raw(text):
+    with stdout_lock:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+
+
+def emit(message):
+    emit_raw(json.dumps(message, separators=(",", ":")))
+
+
+def send_raw_to_child(text):
+    with child_lock:
+        child = child_ref["proc"]
+        child.stdin.write(text)
+        child.stdin.flush()
+
+
+def send_to_child(message):
+    send_raw_to_child(json.dumps(message, separators=(",", ":")) + "\n")
+
+
+class Orchestration:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.selected = {option: SAME_AS_MODEL for option in PLANNER_EXECUTOR_OPTION_IDS}
+        self.config_options = []
+        self.pending_lock = threading.Lock()
+        self.pending = {}
+        self.ids = itertools.count(1)
+        self.collect_lock = threading.Lock()
+        self.chunks = None
+
+    def reset(self):
+        with self.lock:
+            self.selected = {option: SAME_AS_MODEL for option in PLANNER_EXECUTOR_OPTION_IDS}
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.selected)
+
+    def is_active(self):
+        selected = self.snapshot()
+        return any(value != SAME_AS_MODEL for value in selected.values())
+
+    def options(self):
+        selected = self.snapshot()
+        valid = (SAME_AS_MODEL, *MODEL_CHOICES)
+        result = []
+        for option_id in PLANNER_EXECUTOR_OPTION_IDS:
+            label, description = PLANNER_EXECUTOR_LABELS[option_id]
+            choices = [{"value": SAME_AS_MODEL, "name": "Same as model"}]
+            choices += [{"value": m, "name": name} for m, (name, _desc) in MODEL_CHOICES.items()]
+            current = selected[option_id] if selected[option_id] in valid else SAME_AS_MODEL
+            result.append({
+                "id": option_id,
+                "name": label,
+                "description": description,
+                "category": PLANNER_EXECUTOR_CATEGORY,
+                "type": "select",
+                "currentValue": current,
+                "options": choices,
+            })
+        return result
+
+    def with_options(self, config_options):
+        """Return config options with planner/executor appended; cache the rest for replies."""
+        kept = [
+            option for option in config_options
+            if not (isinstance(option, dict) and option.get("id") in PLANNER_EXECUTOR_OPTION_IDS)
+        ]
+        with self.lock:
+            self.config_options = copy.deepcopy(kept)
+        return kept + self.options()
+
+    def handle_set_option(self, request):
+        """Answer a planner/executor set_config_option from T3 without forwarding it."""
+        params = request.get("params") if isinstance(request.get("params"), dict) else {}
+        option_id = params.get("configId", params.get("config_id"))
+        value = params.get("value")
+        if value != SAME_AS_MODEL and value not in MODEL_CHOICES:
+            emit({"jsonrpc": "2.0", "id": request.get("id"),
+                  "error": {"code": -32602, "message": f"Unknown {option_id} model: {value}"}})
+            return
+        with self.lock:
+            self.selected[option_id] = value
+        emit({"jsonrpc": "2.0", "id": request.get("id"), "result": {"configOptions": self.with_options(self.config_cache())}})
+
+    def config_cache(self):
+        with self.lock:
+            return copy.deepcopy(self.config_options)
+
+    def rpc(self, method, params):
+        request_id = f"orch-{next(self.ids)}"
+        reply = queue.Queue(maxsize=1)
+        with self.pending_lock:
+            self.pending[request_id] = reply
+        try:
+            send_to_child({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            return reply.get(timeout=ORCHESTRATION_TIMEOUT)
+        except queue.Empty:
+            return {"error": {"code": -32000, "message": f"{method} timed out"}}
+        finally:
+            with self.pending_lock:
+                self.pending.pop(request_id, None)
+
+    def route_response(self, message):
+        """True when the message answers one of our internal requests and must not reach T3."""
+        request_id = message.get("id")
+        if not isinstance(request_id, str) or not request_id.startswith("orch-"):
+            return False
+        with self.pending_lock:
+            reply = self.pending.get(request_id)
+        if reply is not None:
+            reply.put(message)
+        return True
+
+    def collect(self, message):
+        if message.get("method") != "session/update":
+            return
+        with self.collect_lock:
+            if self.chunks is None:
+                return
+            update = (message.get("params") or {}).get("update") or {}
+            content = update.get("content") or {}
+            if update.get("sessionUpdate") == "agent_message_chunk" and isinstance(content, dict):
+                if content.get("type") == "text":
+                    self.chunks.append(content.get("text", ""))
+
+    def start_collecting(self):
+        with self.collect_lock:
+            self.chunks = []
+
+    def stop_collecting(self):
+        with self.collect_lock:
+            chunks, self.chunks = self.chunks or [], None
+        return "".join(chunks).strip()
+
+
+orchestration = Orchestration()
+
+
+def use_model(session_id, model):
+    """Point the agy session at `model` the same way a T3 model selection does."""
+    state.select(model)
+    agy_model = CONFIG_PLACEHOLDER_MODEL if model in PROXY_MODELS else model
+    return orchestration.rpc("session/set_config_option", {
+        "sessionId": session_id, "configId": "model", "value": agy_model,
+    })
+
+
+def prompt_text(params):
+    parts = []
+    prompt_val = params.get("prompt")
+    if isinstance(prompt_val, str):
+        return prompt_val.strip()
+    for part in prompt_val or []:
+        if isinstance(part, dict) and part.get("type") == "text":
+            parts.append(part.get("text", ""))
+    return "\n".join(parts).strip()
+
+
+def orchestrate(request_id, params, base_model):
+    """Plan on the planner model, then execute on the executor model, and answer the original prompt."""
+    session_id = params.get("sessionId")
+    request = prompt_text(params)
+    selected = orchestration.snapshot()
+    plan_model = base_model if selected["planner"] == SAME_AS_MODEL else selected["planner"]
+    execute_model = base_model if selected["executor"] == SAME_AS_MODEL else selected["executor"]
+    try:
+        if plan_model:
+            switched = use_model(session_id, plan_model)
+            if "error" in switched:
+                raise RuntimeError(switched["error"].get("message", "model switch failed"))
+        orchestration.start_collecting()
+        planned = orchestration.rpc("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": PLAN_PROMPT.format(request=request)}],
+        })
+        plan = orchestration.stop_collecting()
+        if "error" in planned:
+            raise RuntimeError(planned["error"].get("message", "planning failed"))
+        if not plan:
+            raise RuntimeError("the planner model returned no plan")
+
+        if execute_model:
+            switched = use_model(session_id, execute_model)
+            if "error" in switched:
+                raise RuntimeError(switched["error"].get("message", "model switch failed"))
+        executed = orchestration.rpc("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": EXECUTE_PROMPT.format(plan=plan, request=request)}],
+        })
+        executed["id"] = request_id
+        emit(executed)
+    except Exception as exc:
+        orchestration.stop_collecting()
+        emit({"jsonrpc": "2.0", "id": request_id,
+              "error": {"code": -32000, "message": f"Planner/executor orchestration failed: {exc}"}})
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: acp_argon_shim.py <agy_acp_server.par> [args...]", file=sys.stderr)
@@ -1263,6 +1493,7 @@ def main():
         sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=None, text=True, bufsize=1, env=child_env,
     )
+    child_ref["proc"] = child
 
     def stop(_signum, _frame):
         try:
@@ -1293,8 +1524,7 @@ def main():
                                 "method": "authenticate",
                                 "params": {"methodId": "gemini-api-key"},
                             }
-                            child.stdin.write(json.dumps(auth_req, separators=(",", ":")) + "\n")
-                            child.stdin.flush()
+                            send_to_child(auth_req)
                         params = request.get("params")
                         if isinstance(params, dict):
                             changed = False
@@ -1313,8 +1543,19 @@ def main():
                             state.select(None)
                             state.set_thinking_level(None)
                             state.clear_goal()
+                            orchestration.reset()
                     elif request.get("method") == "session/prompt":
                         params = request.get("params")
+                        planner_executor = orchestration.snapshot()
+                        if isinstance(params, dict) and any(
+                            value != SAME_AS_MODEL for value in planner_executor.values()
+                        ):
+                            threading.Thread(
+                                target=orchestrate,
+                                args=(request.get("id"), params, state.selected_proxy_model()),
+                                name="orchestrator", daemon=True,
+                            ).start()
+                            continue
                         if isinstance(params, dict):
                             prompt_val = params.get("prompt")
                             prompt_text = ""
@@ -1362,6 +1603,9 @@ def main():
                         if isinstance(params, dict):
                             config_id = params.get("configId", params.get("config_id"))
                             model_id = params.get("value")
+                            if config_id in PLANNER_EXECUTOR_OPTION_IDS:
+                                orchestration.handle_set_option(request)
+                                continue
                             if config_id in ("thinking_level", "reasoning_effort", "thought_level"):
                                 if route_effort_option(params):
                                     forwarded = json.dumps(request, separators=(",", ":")) + "\n"
@@ -1378,8 +1622,7 @@ def main():
                                     state.select(model_id)
                 except Exception:
                     pass
-                child.stdin.write(forwarded)
-                child.stdin.flush()
+                send_raw_to_child(forwarded)
         except (BrokenPipeError, OSError):
             pass
         finally:
@@ -1394,20 +1637,28 @@ def main():
         for line in child.stdout:
             try:
                 message = json.loads(line)
-                if message.get("id") == internal_auth_id:
-                    continue
+            except Exception:
+                emit_raw(line.rstrip("\r\n"))
+                continue
+            if message.get("id") == internal_auth_id:
+                continue
+            if orchestration.route_response(message):
+                continue
+            try:
                 result = message.get("result")
                 if isinstance(result, dict) and ("sessionId" in result or "configOptions" in result or "models" in result):
                     # session/new and session/set_config_option both carry the model list; the client
                     # takes the last one it sees, so both have to carry the proxy choices.
                     add_proxy_choices(message)
+                    if isinstance(result.get("configOptions"), list):
+                        result["configOptions"] = orchestration.with_options(result["configOptions"])
                 elif message.get("method") == "session/update":
+                    orchestration.collect(message)
                     patch_notification(message)
                 output = json.dumps(message, separators=(",", ":"))
             except Exception:
                 output = line.rstrip("\r\n")
-            sys.stdout.write(output + "\n")
-            sys.stdout.flush()
+            emit_raw(output)
     finally:
         httpd.shutdown()
         if child.poll() is None:
