@@ -207,9 +207,9 @@ revision of it. Two things differ:
   a thinking level selector. So the two machines did not show the same models.
 
 The known-good shim exposes Gemini 4 Neon, Hydrogen and Carbon, Gemini 3.8 Flash, Claude Opus 5.5,
-Claude Sonnet 5.5 and Orchestrator (Neon) through the ACP model selector. Neon, Hydrogen and Carbon
+Claude Sonnet 5.5 and Orchestrator through the ACP model selector. Neon, Hydrogen and Carbon
 route to `<model>-<level>` on CLIProxyAPI. Flash routes to `gemini-3.8-flash-tiered`, and
-Orchestrator (Neon) routes to `gemini-4-neon-high`. Saved threads that picked the retired
+Orchestrator routes to `gemini-4-neon-high`. Saved threads that picked the retired
 `gemini-4-argon` route to Neon.
 
 The repo therefore carries the known-good shim, and `patches/acp_clip_proxy_shim.py` is the file

@@ -121,7 +121,7 @@ MODEL_NAMES = {
     "gemini-4-neon": "Gemini 4 Neon",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "gemini-4-carbon": "Gemini 4 Carbon",
-    "gemini-pro-orchestrator-g1-pro": "Orchestrator (Neon)",
+    "gemini-pro-orchestrator-g1-pro": "Orchestrator",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
     HELIUM_MODEL: "Gemini Helium",
     "claude-opus-5-5": "Claude Opus 5.5",
