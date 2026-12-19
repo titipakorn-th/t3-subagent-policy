@@ -1247,6 +1247,11 @@ def configured_mcp_servers():
 PLANNER_EXECUTOR_OPTION_IDS = ("planner", "executor")
 PLANNER_EXECUTOR_CATEGORY = "orchestrator"
 SAME_AS_MODEL = "default"
+# The only models each role supports; the dropdowns offer these and set_config_option rejects the rest.
+PLANNER_EXECUTOR_MODELS = {
+    "planner": ("gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"),
+    "executor": (HELIUM_MODEL, "gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"),
+}
 PLANNER_EXECUTOR_LABELS = {
     "planner": ("Planner model", "Writes the plan. 'Same as model' uses the main model."),
     "executor": ("Executor model", "Carries out the plan. 'Same as model' uses the main model."),
@@ -1312,13 +1317,13 @@ class Orchestration:
 
     def options(self):
         selected = self.snapshot()
-        valid = (SAME_AS_MODEL, *MODEL_CHOICES)
         result = []
         for option_id in PLANNER_EXECUTOR_OPTION_IDS:
             label, description = PLANNER_EXECUTOR_LABELS[option_id]
+            allowed = PLANNER_EXECUTOR_MODELS[option_id]
             choices = [{"value": SAME_AS_MODEL, "name": "Same as model"}]
-            choices += [{"value": m, "name": name} for m, (name, _desc) in MODEL_CHOICES.items()]
-            current = selected[option_id] if selected[option_id] in valid else SAME_AS_MODEL
+            choices += [{"value": m, "name": MODEL_NAMES[m]} for m in allowed]
+            current = selected[option_id] if selected[option_id] in allowed else SAME_AS_MODEL
             result.append({
                 "id": option_id,
                 "name": label,
@@ -1345,9 +1350,9 @@ class Orchestration:
         params = request.get("params") if isinstance(request.get("params"), dict) else {}
         option_id = params.get("configId", params.get("config_id"))
         value = params.get("value")
-        if value != SAME_AS_MODEL and value not in MODEL_CHOICES:
+        if value != SAME_AS_MODEL and value not in PLANNER_EXECUTOR_MODELS[option_id]:
             emit({"jsonrpc": "2.0", "id": request.get("id"),
-                  "error": {"code": -32602, "message": f"Unknown {option_id} model: {value}"}})
+                  "error": {"code": -32602, "message": f"Unsupported {option_id} model: {value}"}})
             return
         with self.lock:
             self.selected[option_id] = value

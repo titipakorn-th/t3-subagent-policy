@@ -458,6 +458,29 @@ def run_orchestration(plan_stop="end_turn", cancel_during_plan=False):
     return sent, emitted
 
 
+def test_planner_executor_model_lists():
+    offered = {option["id"]: [c["value"] for c in option["options"]] for option in shim.orchestration.options()}
+    check("planner choices", offered["planner"],
+          [shim.SAME_AS_MODEL, "gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"])
+    check("executor choices", offered["executor"],
+          [shim.SAME_AS_MODEL, shim.HELIUM_MODEL, "gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"])
+
+    emitted = []
+    saved = shim.emit
+    shim.emit = emitted.append
+    try:
+        for option_id, value, ok in (("planner", shim.HELIUM_MODEL, False), ("executor", "claude-opus-5-5", False),
+                                     ("planner", "claude-opus-5-5", True), ("executor", shim.HELIUM_MODEL, True)):
+            shim.orchestration.handle_set_option(
+                {"id": 1, "params": {"configId": option_id, "value": value}})
+            check(f"{option_id}={value} accepted", "result" in emitted[-1], ok)
+        check("rejected values leave the selection alone", shim.orchestration.snapshot(),
+              {"planner": "claude-opus-5-5", "executor": shim.HELIUM_MODEL})
+    finally:
+        shim.emit = saved
+        shim.orchestration.reset()
+
+
 def test_planner_executor_orchestration():
     sent, emitted = run_orchestration()
     prompts = [p["prompt"] for m, p in sent if m == "session/prompt"]
@@ -480,6 +503,7 @@ def test_planner_executor_orchestration():
 
 
 def main():
+    test_planner_executor_model_lists()
     test_planner_executor_orchestration()
     test_effort_routing()
     test_new_antigravity_models_and_efforts()
