@@ -426,7 +426,61 @@ def test_upstream_through_socks5_proxy():
         listener.close()
 
 
+def run_orchestration(plan_stop="end_turn", cancel_during_plan=False):
+    """Run one planner/executor turn against a fake agy child; return (sent, emitted)."""
+    sent, emitted = [], []
+    orch = shim.orchestration
+
+    def fake_rpc(method, params):
+        sent.append((method, params))
+        if method != "session/prompt":
+            return {"jsonrpc": "2.0", "result": {}}
+        if "numbered plan" in params["prompt"][0]["text"]:
+            orch.chunks.append("1. step")
+            if cancel_during_plan:
+                orch.cancelled.set()
+            return {"jsonrpc": "2.0", "result": {"stopReason": plan_stop}}
+        return {"jsonrpc": "2.0", "result": {"stopReason": "end_turn"}}
+
+    saved = orch.rpc, shim.emit
+    orch.rpc, shim.emit = fake_rpc, emitted.append
+    try:
+        shim.state.select("gemini-4-neon")
+        shim.state.set_thinking_level("high")
+        orch.reset()
+        orch.selected["executor"] = shim.HELIUM_MODEL
+        image = {"type": "image", "data": "AA==", "mimeType": "image/png"}
+        params = {"sessionId": "S", "prompt": [{"type": "text", "text": "fix it"}, image]}
+        shim.orchestrate(7, params, shim.state.selected_proxy_model())
+    finally:
+        orch.rpc, shim.emit = saved
+        orch.reset()
+    return sent, emitted
+
+
+def test_planner_executor_orchestration():
+    sent, emitted = run_orchestration()
+    prompts = [p["prompt"] for m, p in sent if m == "session/prompt"]
+    check("plan and execute both ran", len(prompts), 2)
+    check("attachments reach the planner", [part["type"] for part in prompts[0]], ["text", "image"])
+    check("attachments reach the executor", [part["type"] for part in prompts[1]], ["text", "image"])
+    check("main model restored after the turn", shim.state.selected_proxy_model(), "gemini-4-neon")
+    check("thinking level restored after the turn", shim.state.selected_thinking_level(), "high")
+    check("agy switched back last", sent[-1][0], "session/set_config_option")
+    check("reply answers the original id", emitted[-1]["id"], 7)
+
+    sent, emitted = run_orchestration(plan_stop="cancelled")
+    check("cancelled plan skips execute", sum(m == "session/prompt" for m, _ in sent), 1)
+    check("cancelled plan is reported", emitted[-1]["result"]["stopReason"], "cancelled")
+    check("model restored after a cancel", shim.state.selected_proxy_model(), "gemini-4-neon")
+
+    sent, emitted = run_orchestration(cancel_during_plan=True)
+    check("cancel between steps skips execute", sum(m == "session/prompt" for m, _ in sent), 1)
+    check("cancel between steps is reported", emitted[-1]["result"]["stopReason"], "cancelled")
+
+
 def main():
+    test_planner_executor_orchestration()
     test_effort_routing()
     test_new_antigravity_models_and_efforts()
     test_hydrogen_xhigh_variant_maps_its_effort()

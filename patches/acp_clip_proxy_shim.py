@@ -1296,6 +1296,7 @@ class Orchestration:
         self.ids = itertools.count(1)
         self.collect_lock = threading.Lock()
         self.chunks = None
+        self.cancelled = threading.Event()
 
     def reset(self):
         with self.lock:
@@ -1430,9 +1431,15 @@ def orchestrate(request_id, params, base_model):
     """Plan on the planner model, then execute on the executor model, and answer the original prompt."""
     session_id = params.get("sessionId")
     request = prompt_text(params)
+    # Images, files and other non-text parts go to both steps unchanged.
+    prompt_val = params.get("prompt")
+    attachments = [part for part in prompt_val if isinstance(part, dict) and part.get("type") != "text"] \
+        if isinstance(prompt_val, list) else []
+    base_level = state.selected_thinking_level()
     selected = orchestration.snapshot()
     plan_model = base_model if selected["planner"] == SAME_AS_MODEL else selected["planner"]
     execute_model = base_model if selected["executor"] == SAME_AS_MODEL else selected["executor"]
+    orchestration.cancelled.clear()
     try:
         if plan_model:
             switched = use_model(session_id, plan_model)
@@ -1441,11 +1448,17 @@ def orchestrate(request_id, params, base_model):
         orchestration.start_collecting()
         planned = orchestration.rpc("session/prompt", {
             "sessionId": session_id,
-            "prompt": [{"type": "text", "text": PLAN_PROMPT.format(request=request)}],
+            "prompt": [{"type": "text", "text": PLAN_PROMPT.format(request=request)}, *attachments],
         })
         plan = orchestration.stop_collecting()
         if "error" in planned:
             raise RuntimeError(planned["error"].get("message", "planning failed"))
+        stop_reason = (planned.get("result") or {}).get("stopReason")
+        if orchestration.cancelled.is_set() or stop_reason != "end_turn":
+            # A cancelled or cut-short plan ends the turn; never execute a partial plan.
+            emit({"jsonrpc": "2.0", "id": request_id,
+                  "result": {"stopReason": "cancelled" if orchestration.cancelled.is_set() else stop_reason}})
+            return
         if not plan:
             raise RuntimeError("the planner model returned no plan")
 
@@ -1455,7 +1468,8 @@ def orchestrate(request_id, params, base_model):
                 raise RuntimeError(switched["error"].get("message", "model switch failed"))
         executed = orchestration.rpc("session/prompt", {
             "sessionId": session_id,
-            "prompt": [{"type": "text", "text": EXECUTE_PROMPT.format(plan=plan, request=request)}],
+            "prompt": [{"type": "text", "text": EXECUTE_PROMPT.format(plan=plan, request=request)},
+                       *attachments],
         })
         executed["id"] = request_id
         emit(executed)
@@ -1463,6 +1477,15 @@ def orchestrate(request_id, params, base_model):
         orchestration.stop_collecting()
         emit({"jsonrpc": "2.0", "id": request_id,
               "error": {"code": -32000, "message": f"Planner/executor orchestration failed: {exc}"}})
+    finally:
+        # Put the session back on the user's model so the next turn and the picker don't keep the
+        # planner's or executor's model.
+        if base_model:
+            try:
+                use_model(session_id, base_model)
+            except Exception:
+                pass
+            state.set_thinking_level(base_level)
 
 
 def main():
@@ -1584,6 +1607,8 @@ def main():
                                     elif isinstance(prompt_val, str):
                                         params["prompt"] = transformed_text
                                     forwarded = json.dumps(request, separators=(",", ":")) + "\n"
+                    elif request.get("method") == "session/cancel":
+                        orchestration.cancelled.set()
                     elif request.get("method") == "session/set_model":
                         params = request.get("params")
                         if isinstance(params, dict):
