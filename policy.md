@@ -11,6 +11,13 @@ the main thread; that choice stays the user's.
   - **Decisions** are plans, strategy, design choices and ideas. The newest Opus, Sol or Astra listed
     by `orchestrator_capabilities` is allowed. Spawn one at a time, ask for a short answer, and tell it
     not to do the work itself. Hand the resulting work to a cheap model.
+- **Never omit `target` on `delegate_task`:** always pass an explicit `providerInstanceId`, `model`,
+  and `low`/`medium` effort. Never let children silently inherit the parent thread's model or effort.
+- **Cap parallel fan-out:** default max **4 concurrent children** (never launch dozens at once). For
+  repo-wide audits or mapping, run deterministic local tools first (`graphify update`, `rg`,
+  Python/AST) instead of paying LLMs to read every file.
+- **No native Codex subagents for bulk work:** route bulk reads and audits through `delegate_task`
+  with explicit cheap models across providers (prefer non-Codex providers when Codex quota is tight).
 - Reasoning effort for every child: `low` or `medium`. Never `max`, `ultra` or `xhigh` for a child.
 - One child over a fan-out: a scan, lookup or read goes to one cheap child; escalate only that child
   if its result is ambiguous.

@@ -44,9 +44,9 @@ END = "<!-- t3-subagent-cost-policy:end -->"
 LEGACY_HEADING = "## Subagent cost policy"
 
 
-def gemini_targets():
-    """Gemini reads GEMINI.md from GEMINI_HOME. T3's antigravity clip proxy sets
-    GEMINI_HOME to its own directory, so ~/.gemini/GEMINI.md alone is not enough."""
+def gemini_homes():
+    """Gemini reads GEMINI.md/AGENTS.md from GEMINI_HOME. T3's antigravity clip proxy sets
+    GEMINI_HOME to its own directory, so ~/.gemini alone is not enough."""
     homes = []
     env_home = os.environ.get("GEMINI_HOME")
     if env_home:
@@ -56,18 +56,28 @@ def gemini_targets():
     homes.append(os.path.expanduser("~/.t3/tools/antigravity-cliproxy/gemini-home/antigravity-acp"))
     out = []
     for home in homes:
-        path = os.path.join(home, "GEMINI.md")
-        if path not in out and (os.path.isdir(home) or os.path.exists(path)):
-            out.append(path)
+        if home not in out and os.path.isdir(home):
+            out.append(home)
     return out
 
 
-# One global instruction file per provider family T3 can drive.
+# Single canonical global instructions file; every CLI path symlinks here.
+CANONICAL = os.path.expanduser("~/.agents/AGENTS.md")
+
 TARGETS = [
     os.path.expanduser("~/.codex/AGENTS.md"),            # codex
-    os.path.expanduser("~/.claude/CLAUDE.md"),           # claudeAgent / claude-sdk agents
-    os.path.expanduser("~/.config/opencode/AGENTS.md"),  # opencode (global AGENTS.md)
-] + gemini_targets()
+    os.path.expanduser("~/.claude/CLAUDE.md"),           # claudeAgent / claude-sdk agents (mcode)
+]
+for _optional in (
+    os.path.expanduser("~/.copilot/copilot-instructions.md"),  # GitHub Copilot CLI
+    os.path.expanduser("~/.config/opencode/AGENTS.md"),        # opencode (only if installed)
+):
+    if os.path.isdir(os.path.dirname(_optional)) or os.path.lexists(_optional):
+        TARGETS.append(_optional)
+for _home in gemini_homes():
+    TARGETS.append(os.path.join(_home, "GEMINI.md"))
+    if _home.endswith((".gemini", "gemini-home")):
+        TARGETS.append(os.path.join(_home, "AGENTS.md"))
 
 policy_path = os.path.join(DIR, "policy.md")
 if not os.path.exists(policy_path):
@@ -95,9 +105,10 @@ def strip_block(text: str) -> str:
     return text.rstrip("\n") + "\n"
 
 
-def install(path: str) -> str:
+def install_canonical(path: str) -> str:
     text = open(path).read() if os.path.exists(path) else ""
-    new = strip_block(text).rstrip("\n") + "\n\n" + block
+    stripped = strip_block(text).rstrip("\n")
+    new = (stripped + "\n\n" + block) if stripped else block
     if new == text:
         return "unchanged"
     if os.path.exists(path):
@@ -109,34 +120,53 @@ def install(path: str) -> str:
     return "installed"
 
 
+def link_target(path: str) -> str:
+    want = os.path.realpath(CANONICAL)
+    if os.path.islink(path) and os.path.realpath(path) == want:
+        return "unchanged"
+    if os.path.lexists(path):
+        if not os.path.islink(path):
+            shutil.copy2(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        os.unlink(path)
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    os.symlink(CANONICAL, path)
+    return "linked"
+
+
 if MODE == "print":
     print(block)
     sys.exit(0)
 
 if MODE == "check":
     bad = False
+    ok = os.path.exists(CANONICAL) and BEGIN in open(CANONICAL).read() and END in open(CANONICAL).read()
+    print(f"{'OK  ' if ok else 'MISS'} {CANONICAL}")
+    bad = bad or not ok
+    want = os.path.realpath(CANONICAL)
     for t in TARGETS:
-        ok = os.path.exists(t) and BEGIN in open(t).read() and END in open(t).read()
-        print(f"{'OK  ' if ok else 'MISS'} {t}")
-        bad = bad or not ok
+        linked = os.path.islink(t) and os.path.realpath(t) == want
+        print(f"{'OK  ' if linked else 'MISS'} {t} -> {CANONICAL}")
+        bad = bad or not linked
     sys.exit(1 if bad else 0)
 
 if MODE == "uninstall":
-    for t in TARGETS:
-        if os.path.exists(t):
-            text = open(t).read()
-            if BEGIN in text or LEGACY_HEADING in text:
-                shutil.copy2(t, f"{t}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
-                open(t, "w").write(strip_block(text))
-                print(f"removed  {t}")
-            else:
-                print(f"skipped  {t} (no policy)")
+    if os.path.exists(CANONICAL):
+        text = open(CANONICAL).read()
+        if BEGIN in text or LEGACY_HEADING in text:
+            shutil.copy2(CANONICAL, f"{CANONICAL}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+            open(CANONICAL, "w").write(strip_block(text))
+            print(f"removed  {CANONICAL}")
         else:
-            print(f"skipped  {t} (missing)")
+            print(f"skipped  {CANONICAL} (no policy)")
+    else:
+        print(f"skipped  {CANONICAL} (missing)")
     sys.exit(0)
 
+print(f"{install_canonical(CANONICAL):9} {CANONICAL}")
 for t in TARGETS:
-    print(f"{install(t):9} {t}")
+    print(f"{link_target(t):9} {t} -> {CANONICAL}")
 PY
 
 # --- the mcode ACP proxy patch -------------------------------------------
