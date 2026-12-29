@@ -48,7 +48,8 @@ Writes one managed section into the global instruction file of every provider fa
 | File | Provider | Note |
 |---|---|---|
 | `~/.codex/AGENTS.md` | codex | also read by codex's own internal subagents |
-| `~/.claude/CLAUDE.md` | claudeAgent, claude-sdk agents (mcode/minimax) | `CLAUDE.local.md` is user-local, not global |
+| `~/.minimax/AGENTS.md` | mcode/minimax | its data folder; it does not read `~/.claude/CLAUDE.md` |
+| `~/.claude/CLAUDE.md` | claudeAgent | `CLAUDE.local.md` is user-local, not global |
 | `~/.config/opencode/AGENTS.md` | opencode | opencode resolves its global instructions to `<config dir>/AGENTS.md` |
 | `~/.gemini/GEMINI.md` | gemini CLI | only when that gemini home exists |
 | `~/.t3/tools/antigravity-cliproxy/gemini-home/GEMINI.md` | antigravity via T3's clip proxy | the proxy sets `GEMINI_HOME` to its own directory, so the plain `~/.gemini/GEMINI.md` is **not** read by it |

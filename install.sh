@@ -66,11 +66,12 @@ CANONICAL = os.path.expanduser("~/.agents/AGENTS.md")
 
 TARGETS = [
     os.path.expanduser("~/.codex/AGENTS.md"),            # codex
-    os.path.expanduser("~/.claude/CLAUDE.md"),           # claudeAgent / claude-sdk agents (mcode)
+    os.path.expanduser("~/.claude/CLAUDE.md"),           # claudeAgent
 ]
 for _optional in (
     os.path.expanduser("~/.copilot/copilot-instructions.md"),  # GitHub Copilot CLI
     os.path.expanduser("~/.config/opencode/AGENTS.md"),        # opencode (only if installed)
+    os.path.expanduser("~/.minimax/AGENTS.md"),                # mcode reads its own data folder, not ~/.claude
 ):
     if os.path.isdir(os.path.dirname(_optional)) or os.path.lexists(_optional):
         TARGETS.append(_optional)
