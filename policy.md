@@ -32,3 +32,9 @@ the main thread; that choice stays the user's.
 - Keep the parent thread's own reasoning effort at `low`/`medium`: T3 launches every child session
   with the thread's model selection (`--model` + `--config model_reasoning_effort=...`), so a
   thread set to `high`/`max` propagates to every descendant.
+
+## Skills
+
+- When a skill asks for a sub-agent or background agent, or names a native agent tool, and `delegate_task` is available,
+  use `delegate_task` with an explicit `target`, under the policy above.
+- For coding work, load the `ponytail` skill unless it is already active.
